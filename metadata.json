@@ -1,6 +1,6 @@
 {
-  "name": "THCNHK2",
-  "description": "Ứng dụng ôn tập môn Tin học và Công nghệ học kì 2 dành cho học sinh tiểu học khối lớp 3, 4, 5.",
+  "name": "thcnhk2",
+  "description": "Ứng dụng ôn tập kiến thức và bộ câu hỏi cả năm môn Tin học & Công nghệ (Kết nối tri thức) dành cho học sinh tiểu học lớp 3, 4, 5.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }
