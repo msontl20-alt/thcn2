@@ -31,6 +31,8 @@ import {
   Lightbulb,
   Maximize2,
   Minimize2,
+  Download,
+  FileText,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import confetti from 'canvas-confetti';
@@ -42,7 +44,22 @@ import { ResultProgressChart, type QuizAttemptRecord } from './components/Result
 import { Badges } from './components/Badges';
 import { sounds } from './utils/audio';
 import { getQuestionsForLesson } from './utils/lessonMatch';
-import type { Difficulty, Grade, Question, SemesterFilter, Subject } from './types/curriculum';
+import {
+  downloadResultAsPdf,
+  downloadResultAsText,
+  formatDurationSummary,
+  formatExportDateTime,
+  type QuizExportSummary,
+} from './utils/exportResult';
+import {
+  STUDENT_LEVEL_META,
+  type Difficulty,
+  type Grade,
+  type LevelFilter,
+  type Question,
+  type SemesterFilter,
+  type Subject,
+} from './types/curriculum';
 
 const RECENT_ATTEMPTS_KEY = 'kntt_recent_quiz_attempts';
 const INCORRECT_QUESTIONS_KEY = 'kntt_incorrect_questions';
@@ -143,6 +160,8 @@ export default function App() {
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
   const [selectedDifficulty, setSelectedDifficulty] = useState<Difficulty | null>(null);
   const [selectedLessonTitle, setSelectedLessonTitle] = useState<string | null>(null);
+  const [selectedLessonLevel, setSelectedLessonLevel] = useState<LevelFilter>('all');
+  const [lessonLevelFilter, setLessonLevelFilter] = useState<LevelFilter>('all');
   const [quizMode, setQuizMode] = useState<QuizMode>('difficulty');
   const [focusedKnowledgeLesson, setFocusedKnowledgeLesson] = useState<string | null>(null);
   const [expandedDifficultyLessons, setExpandedDifficultyLessons] = useState<Record<string, boolean>>({});
@@ -184,6 +203,9 @@ export default function App() {
     }
   });
   const [currentAttemptId, setCurrentAttemptId] = useState<string | null>(null);
+  const [completedAt, setCompletedAt] = useState<number | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [exportStatusMessage, setExportStatusMessage] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(() => sounds.isMuted());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
@@ -343,6 +365,8 @@ export default function App() {
     setSelectedSubject(null);
     setSelectedDifficulty(null);
     setSelectedLessonTitle(null);
+    setSelectedLessonLevel('all');
+    setLessonLevelFilter('all');
     setQuizMode('difficulty');
     setFocusedKnowledgeLesson(null);
     setExpandedDifficultyLessons({});
@@ -352,6 +376,8 @@ export default function App() {
   const goToSubjects = (grade: Grade) => {
     setSelectedGrade(grade);
     setSelectedLessonTitle(null);
+    setSelectedLessonLevel('all');
+    setLessonLevelFilter('all');
     setQuizMode('difficulty');
     setFocusedKnowledgeLesson(null);
     setExpandedDifficultyLessons({});
@@ -361,6 +387,8 @@ export default function App() {
   const goToDifficulty = (subject: Subject) => {
     setSelectedSubject(subject);
     setSelectedLessonTitle(null);
+    setSelectedLessonLevel('all');
+    setLessonLevelFilter('all');
     setQuizMode('difficulty');
     setFocusedKnowledgeLesson(null);
     setExpandedDifficultyLessons({});
@@ -382,27 +410,15 @@ export default function App() {
     setQuizMode('difficulty');
     setSelectedDifficulty(difficulty);
     setSelectedLessonTitle(null);
+    setSelectedLessonLevel('all');
     const pool = [...getFilteredPool()];
+    const levelPool = pool.filter((q) => q.difficulty === difficulty);
+    const sourcePool = [...(levelPool.length > 0 ? levelPool : pool)];
 
-    // Shuffle randomly first
-    pool.sort(() => Math.random() - 0.5);
+    sourcePool.sort(() => Math.random() - 0.5);
 
-    let chosen: Question[] = [];
-    if (difficulty === 'easy') {
-      const easyFirst = pool.filter((q) => q.difficulty === 'easy');
-      const rest = pool.filter((q) => q.difficulty !== 'easy');
-      chosen = [...easyFirst, ...rest].slice(0, Math.min(10, pool.length));
-    } else if (difficulty === 'medium') {
-      const medOrEasy = pool.filter((q) => q.difficulty === 'medium' || q.difficulty === 'easy');
-      const hard = pool.filter((q) => q.difficulty === 'hard');
-      chosen = [...medOrEasy, ...hard].slice(0, Math.min(20, pool.length));
-    } else {
-      // Hard mode: include all questions in the selected scope, putting hard questions upfront mixed naturally
-      const hard = pool.filter((q) => q.difficulty === 'hard');
-      const others = pool.filter((q) => q.difficulty !== 'hard');
-      chosen = [...hard, ...others].slice(0, Math.min(30, pool.length));
-      chosen.sort(() => Math.random() - 0.5);
-    }
+    const targetCount = STUDENT_LEVEL_META[difficulty].targetCount;
+    const chosen = sourcePool.slice(0, Math.min(targetCount, sourcePool.length));
 
     setQuestions(chosen);
     setCurrentQuestionIndex(0);
@@ -418,25 +434,31 @@ export default function App() {
     setCurrentScreen('quiz');
   };
 
-  const startLessonQuiz = (lessonTitle: string) => {
+  const startLessonQuiz = (lessonTitle: string, level: LevelFilter = 'all') => {
     if (!selectedGrade || !selectedSubject) return;
     const allSubjectQuestions = questionBank[selectedGrade]?.[selectedSubject] ?? [];
-    const lessonQuestions = [...getQuestionsForLesson(allSubjectQuestions, lessonTitle)];
-    if (lessonQuestions.length === 0) return;
+    const lessonQuestionsAll = getQuestionsForLesson(allSubjectQuestions, lessonTitle);
+    const filteredLessonQuestions =
+      level === 'all'
+        ? lessonQuestionsAll
+        : lessonQuestionsAll.filter((q) => q.difficulty === level);
+    const chosen = [...(filteredLessonQuestions.length > 0 ? filteredLessonQuestions : lessonQuestionsAll)];
+    if (chosen.length === 0) return;
 
-    lessonQuestions.sort(() => Math.random() - 0.5);
+    chosen.sort(() => Math.random() - 0.5);
 
     setQuizMode('lesson');
     setSelectedLessonTitle(lessonTitle);
-    setSelectedDifficulty(null);
-    setQuestions(lessonQuestions);
+    setSelectedLessonLevel(level);
+    setSelectedDifficulty(level === 'all' ? null : level);
+    setQuestions(chosen);
     setCurrentQuestionIndex(0);
     setUserAnswers({});
     setActiveMatchLeft(null);
     setShowFeedback(false);
     setBookmarkedIds([]);
     setResultFilter('all');
-    setTimeLeft(getQuestionTimeLimit(lessonQuestions[0]));
+    setTimeLeft(getQuestionTimeLimit(chosen[0]));
     setAnswerTimes({});
     setTimedOutQuestions({});
     questionStartRef.current = Date.now();
@@ -451,6 +473,7 @@ export default function App() {
 
     setQuizMode('incorrect_review');
     setSelectedLessonTitle(null);
+    setSelectedLessonLevel('all');
     setSelectedDifficulty(null);
     setQuestions(wrongQuestions);
     setCurrentQuestionIndex(0);
@@ -491,7 +514,7 @@ export default function App() {
 
   const retryCurrentSession = () => {
     if (selectedLessonTitle) {
-      startLessonQuiz(selectedLessonTitle);
+      startLessonQuiz(selectedLessonTitle, selectedLessonLevel);
       return;
     }
     if (quizMode === 'incorrect_review') {
@@ -620,11 +643,14 @@ export default function App() {
       setActiveMatchLeft(null);
       setShowFeedback(false);
     } else {
+      const finishedAt = Date.now();
+      setCompletedAt(finishedAt);
+      setExportStatusMessage(null);
       if (selectedGrade && selectedSubject && questions.length > 0) {
         const finalScore = questions.reduce((acc, _, idx) => acc + (checkAnswer(idx) ? 1 : 0), 0);
         const totalTime = questions.reduce((sum, _, idx) => sum + (answerTimes[idx] ?? 0), 0);
         const avgTime = totalTime / questions.length;
-        const attemptId = `attempt-${Date.now()}`;
+        const attemptId = `attempt-${finishedAt}`;
         const newAttempt: QuizAttemptRecord = {
           id: attemptId,
           grade: selectedGrade,
@@ -633,7 +659,7 @@ export default function App() {
           total: questions.length,
           avgTime: Number(avgTime.toFixed(1)),
           totalTime: Math.round(totalTime),
-          createdAt: Date.now(),
+          createdAt: finishedAt,
         };
         setCurrentAttemptId(attemptId);
         setRecentAttempts((prev) => {
@@ -743,10 +769,10 @@ export default function App() {
     >
       <div className="text-center space-y-4 max-w-2xl">
         <p className="text-sm font-bold text-indigo-600 tracking-wide">
-          Bộ sách Kết nối tri thức với cuộc sống · Học kì 1 &amp; Học kì 2
+          Bộ sách Kết nối tri thức với cuộc sống
         </p>
         <h1 className="text-4xl md:text-5xl font-extrabold text-indigo-900 tracking-tight text-balance">
-          Ôn Tập Cả Năm Tin Học &amp; Công Nghệ
+          Ôn Tập Tin Học &amp; Công Nghệ
         </h1>
         <p className="text-lg text-slate-600 font-medium">
           Tổng hợp đầy đủ kiến thức trọng tâm và bộ câu hỏi luyện tập theo từng bài học. Chọn khối lớp của em nhé!
@@ -861,9 +887,12 @@ export default function App() {
     const allSubjectIncorrectCount = allSubjectQuestions.filter((q) =>
       incorrectQuestionIds.includes(q.id)
     ).length;
-    const easyCount = Math.min(10, pool.length);
-    const mediumCount = Math.min(20, pool.length);
-    const hardCount = Math.min(30, pool.length);
+    const easyPool = pool.filter((q) => q.difficulty === 'easy');
+    const mediumPool = pool.filter((q) => q.difficulty === 'medium');
+    const hardPool = pool.filter((q) => q.difficulty === 'hard');
+    const easyCount = Math.min(STUDENT_LEVEL_META.easy.targetCount, easyPool.length || pool.length);
+    const mediumCount = Math.min(STUDENT_LEVEL_META.medium.targetCount, mediumPool.length || pool.length);
+    const hardCount = Math.min(STUDENT_LEVEL_META.hard.targetCount, hardPool.length || pool.length);
     const visibleTopics = knowledgeBank[selectedGrade][selectedSubject].topics.filter(
       (topic) => semesterFilter === 'all' || topic.semester === semesterFilter
     );
@@ -932,9 +961,9 @@ export default function App() {
         {/* Semester Filter & Quiz Challenges */}
         <div className="w-full max-w-4xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div>
-            <h3 className="text-2xl font-bold text-indigo-900">Thử thách trắc nghiệm</h3>
-            <p className="text-sm text-slate-600">
-              Đang chọn phạm vi: <span className="font-bold text-indigo-700">{semesterLabel}</span> ({pool.length} câu hỏi)
+            <h3 className="text-2xl font-bold text-indigo-900">Luyện tập theo 3 mức độ</h3>
+            <p className="text-sm text-slate-600 tabular-nums">
+              Phạm vi: <span className="font-bold text-indigo-700">{semesterLabel}</span> · {pool.length} câu hỏi (Nhận biết: {easyPool.length} · Thông hiểu: {mediumPool.length} · Vận dụng: {hardPool.length})
             </p>
           </div>
 
@@ -968,47 +997,59 @@ export default function App() {
           className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-4xl"
         >
           <motion.button
+            id="difficulty-easy"
             variants={itemVariants}
             whileHover={{ scale: 1.03, translateY: -6 }}
             onClick={() => startQuiz('easy')}
-            className="bg-emerald-600 text-white rounded-3xl p-8 shadow-lg hover:shadow-emerald-500/40 transition-all duration-300 flex flex-col items-center space-y-4 cursor-pointer"
+            className="bg-emerald-600 text-white rounded-3xl p-7 shadow-lg hover:shadow-emerald-500/40 transition-all duration-300 flex flex-col items-center text-center space-y-3 cursor-pointer"
           >
-            <div className="bg-white/20 p-4 rounded-2xl">
-              <Zap size={32} />
+            <div className="bg-white/20 p-3.5 rounded-2xl">
+              <Zap size={30} />
             </div>
-            <span className="text-2xl font-bold">Dễ</span>
-            <p className="text-center text-emerald-50 font-medium tabular-nums">
-              {easyCount} câu hỏi ngẫu nhiên
+            <span className="text-2xl font-bold">{STUDENT_LEVEL_META.easy.shortLabel}</span>
+            <p className="text-emerald-50 font-semibold text-base tabular-nums">
+              {easyCount} câu hỏi / lượt (kho {easyPool.length} câu)
+            </p>
+            <p className="text-xs text-emerald-100/95 leading-relaxed">
+              {STUDENT_LEVEL_META.easy.description}
             </p>
           </motion.button>
 
           <motion.button
+            id="difficulty-medium"
             variants={itemVariants}
             whileHover={{ scale: 1.03, translateY: -6 }}
             onClick={() => startQuiz('medium')}
-            className="bg-amber-500 text-white rounded-3xl p-8 shadow-lg hover:shadow-amber-500/40 transition-all duration-300 flex flex-col items-center space-y-4 cursor-pointer"
+            className="bg-amber-500 text-white rounded-3xl p-7 shadow-lg hover:shadow-amber-500/40 transition-all duration-300 flex flex-col items-center text-center space-y-3 cursor-pointer"
           >
-            <div className="bg-white/20 p-4 rounded-2xl">
-              <BarChart size={32} />
+            <div className="bg-white/20 p-3.5 rounded-2xl">
+              <BarChart size={30} />
             </div>
-            <span className="text-2xl font-bold">Trung bình</span>
-            <p className="text-center text-amber-50 font-medium tabular-nums">
-              {mediumCount} câu hỏi ngẫu nhiên
+            <span className="text-2xl font-bold">{STUDENT_LEVEL_META.medium.shortLabel}</span>
+            <p className="text-amber-50 font-semibold text-base tabular-nums">
+              {mediumCount} câu hỏi / lượt (kho {mediumPool.length} câu)
+            </p>
+            <p className="text-xs text-amber-50/95 leading-relaxed">
+              {STUDENT_LEVEL_META.medium.description}
             </p>
           </motion.button>
 
           <motion.button
+            id="difficulty-hard"
             variants={itemVariants}
             whileHover={{ scale: 1.03, translateY: -6 }}
             onClick={() => startQuiz('hard')}
-            className="bg-rose-600 text-white rounded-3xl p-8 shadow-lg hover:shadow-rose-500/40 transition-all duration-300 flex flex-col items-center space-y-4 cursor-pointer"
+            className="bg-rose-600 text-white rounded-3xl p-7 shadow-lg hover:shadow-rose-500/40 transition-all duration-300 flex flex-col items-center text-center space-y-3 cursor-pointer"
           >
-            <div className="bg-white/20 p-4 rounded-2xl">
-              <Trophy size={32} />
+            <div className="bg-white/20 p-3.5 rounded-2xl">
+              <Trophy size={30} />
             </div>
-            <span className="text-2xl font-bold">Khó &amp; Vận dụng</span>
-            <p className="text-center text-rose-50 font-medium tabular-nums">
-              {hardCount === pool.length ? `Tất cả (${hardCount} câu hỏi)` : `${hardCount} câu hỏi tổng hợp`}
+            <span className="text-2xl font-bold">{STUDENT_LEVEL_META.hard.shortLabel}</span>
+            <p className="text-rose-50 font-semibold text-base tabular-nums">
+              {hardCount} câu hỏi / lượt (kho {hardPool.length} câu)
+            </p>
+            <p className="text-xs text-rose-100/95 leading-relaxed">
+              {STUDENT_LEVEL_META.hard.description}
             </p>
           </motion.button>
         </motion.div>
@@ -1070,14 +1111,39 @@ export default function App() {
           aria-labelledby="lesson-sets-heading"
           className="w-full max-w-4xl mt-12 space-y-5"
         >
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div>
               <h3 id="lesson-sets-heading" className="text-2xl font-bold text-indigo-900">
                 Ôn kiến thức &amp; Luyện tập theo từng bài học (SGK)
               </h3>
               <p className="text-sm text-slate-600 mt-1">
-                Mở xem nhanh kiến thức trọng tâm SGK của từng bài và làm bài tập ngay bên cạnh ({visibleTopics.reduce((acc, t) => acc + t.lessons.length, 0)} bài · {semesterLabel})
+                Chọn mức độ phù hợp rồi làm bài tập theo từng bài ({visibleTopics.reduce((acc, t) => acc + t.lessons.length, 0)} bài · {semesterLabel})
               </p>
+            </div>
+
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-indigo-100 rounded-xl shadow-sm self-start">
+              {(
+                [
+                  { value: 'all', label: 'Tất cả' },
+                  { value: 'easy', label: STUDENT_LEVEL_META.easy.shortLabel },
+                  { value: 'medium', label: STUDENT_LEVEL_META.medium.shortLabel },
+                  { value: 'hard', label: STUDENT_LEVEL_META.hard.shortLabel },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.value}
+                  id={`lesson-level-filter-${tab.value}`}
+                  type="button"
+                  onClick={() => setLessonLevelFilter(tab.value)}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    lessonLevelFilter === tab.value
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-indigo-800'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1097,7 +1163,15 @@ export default function App() {
                 <div className="space-y-3">
                   {topic.lessons.map((lesson) => {
                     const lessonQuestions = getQuestionsForLesson(allSubjectQuestions, lesson.title);
-                    const count = lessonQuestions.length;
+                    const easyLen = lessonQuestions.filter((q) => q.difficulty === 'easy').length;
+                    const mediumLen = lessonQuestions.filter((q) => q.difficulty === 'medium').length;
+                    const hardLen = lessonQuestions.filter((q) => q.difficulty === 'hard').length;
+                    const count =
+                      lessonLevelFilter === 'all'
+                        ? lessonQuestions.length
+                        : lessonQuestions.filter((q) => q.difficulty === lessonLevelFilter).length;
+                    const levelSuffix =
+                      lessonLevelFilter === 'all' ? '' : ` ${STUDENT_LEVEL_META[lessonLevelFilter].code}`;
                     const isKnowledgeOpen = !!expandedDifficultyLessons[lesson.id];
 
                     return (
@@ -1115,7 +1189,7 @@ export default function App() {
                               {lesson.title}
                             </div>
                             <div className="text-xs font-medium text-slate-500 tabular-nums">
-                              {lesson.points.length} ý trọng tâm SGK · {count} câu hỏi luyện tập
+                              {lesson.points.length} ý trọng tâm SGK · Nhận biết: {easyLen} · Thông hiểu: {mediumLen} · Vận dụng: {hardLen}
                             </div>
                           </div>
 
@@ -1145,11 +1219,13 @@ export default function App() {
                               id={`lesson-quiz-${lesson.id}`}
                               type="button"
                               disabled={count === 0}
-                              onClick={() => startLessonQuiz(lesson.title)}
+                              onClick={() => startLessonQuiz(lesson.title, lessonLevelFilter)}
                               className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed tabular-nums"
                             >
                               <Play size={13} fill="currentColor" />
-                              <span>Luyện tập ({count})</span>
+                              <span>
+                                {lessonLevelFilter === 'all' ? `Luyện tập (${count})` : `Luyện${levelSuffix} (${count})`}
+                              </span>
                             </button>
                           </div>
                         </div>
@@ -1182,11 +1258,13 @@ export default function App() {
                                   <button
                                     type="button"
                                     disabled={count === 0}
-                                    onClick={() => startLessonQuiz(lesson.title)}
+                                    onClick={() => startLessonQuiz(lesson.title, lessonLevelFilter)}
                                     className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-indigo-700 hover:text-white bg-indigo-50 hover:bg-indigo-600 border border-indigo-200 hover:border-indigo-600 px-4 py-2 rounded-xl transition-colors whitespace-nowrap cursor-pointer tabular-nums"
                                   >
                                     <Play size={14} fill="currentColor" />
-                                    <span>Làm ngay {count} câu hỏi bài này</span>
+                                    <span>
+                                      Làm ngay {count} câu{levelSuffix} bài này
+                                    </span>
                                   </button>
                                 </div>
                               </div>
@@ -1255,7 +1333,9 @@ export default function App() {
               Lớp {selectedGrade} · {selectedSubject && subjectsInfo[selectedSubject].title} ·{' '}
               {quizMode === 'incorrect_review'
                 ? `Ôn tập câu trả lời sai (${semesterLabel})`
-                : selectedLessonTitle || semesterLabel}
+                : selectedLessonTitle
+                ? `${selectedLessonTitle}${selectedLessonLevel !== 'all' ? ` · ${STUDENT_LEVEL_META[selectedLessonLevel].shortLabel}` : ''}`
+                : `${semesterLabel}${selectedDifficulty ? ` · ${STUDENT_LEVEL_META[selectedDifficulty].shortLabel}` : ''}`}
             </div>
             <div className="flex items-center gap-3 shrink-0">
               <motion.div
@@ -1348,6 +1428,8 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500">
                 <span>Học kì {question.semester}</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-700">{STUDENT_LEVEL_META[question.difficulty].shortLabel}</span>
                 <span aria-hidden="true">·</span>
                 <span className="text-indigo-700">{question.lesson}</span>
                 <span aria-hidden="true">·</span>
@@ -1850,6 +1932,108 @@ export default function App() {
     );
   };
 
+  const buildExportSummary = (): QuizExportSummary | null => {
+    if (!selectedGrade || !selectedSubject || questions.length === 0) return null;
+    const score = calculateScore();
+    const total = questions.length;
+    const totalTimeSec = questions.reduce((sum, _, idx) => sum + (answerTimes[idx] ?? 0), 0);
+    const avgTimeSec = total > 0 ? totalTimeSec / total : 0;
+    const scopeLabel =
+      quizMode === 'incorrect_review'
+        ? `Ôn tập câu trả lời sai (${semesterLabel})`
+        : selectedLessonTitle
+        ? `${selectedLessonTitle}${
+            selectedLessonLevel !== 'all' ? ` · ${STUDENT_LEVEL_META[selectedLessonLevel].shortLabel}` : ''
+          }`
+        : `${semesterLabel}${selectedDifficulty ? ` · ${STUDENT_LEVEL_META[selectedDifficulty].shortLabel}` : ''}`;
+
+    const formatOptionLabel = (opt: Question['type'] extends never ? never : unknown): string => {
+      if (typeof opt === 'string') return opt;
+      if (opt && typeof opt === 'object' && 'text' in opt) return String((opt as { text: string }).text);
+      return '';
+    };
+
+    const items = questions.map((q, i) => {
+      const userAnswer = userAnswers[i];
+      const isCorrect = checkAnswer(i);
+      const isTimedOut = !!timedOutQuestions[i];
+      let userAnswerText = 'Chưa trả lời';
+      let correctAnswerText = '';
+
+      if (q.type === 'mcq') {
+        const letters = ['A', 'B', 'C', 'D'];
+        if (typeof userAnswer === 'number' && q.options[userAnswer] !== undefined) {
+          userAnswerText = `${letters[userAnswer] || ''}. ${formatOptionLabel(q.options[userAnswer])}`;
+        }
+        correctAnswerText = `${letters[q.correct] || ''}. ${formatOptionLabel(q.options[q.correct])}`;
+      } else if (q.type === 'tf') {
+        if (userAnswer === true) userAnswerText = 'ĐÚNG';
+        else if (userAnswer === false) userAnswerText = 'SAI';
+        correctAnswerText = q.correct ? 'ĐÚNG' : 'SAI';
+      } else if (q.type === 'text') {
+        userAnswerText = typeof userAnswer === 'string' && userAnswer.trim() ? userAnswer.trim() : 'Chưa trả lời';
+        correctAnswerText = q.correct;
+      } else if (q.type === 'match') {
+        const matchMap = (userAnswer as Record<number, number> | undefined) || {};
+        userAnswerText = q.leftItems
+          .map((left, idx) => {
+            const rIdx = matchMap[idx];
+            return `${left} -> ${rIdx !== undefined ? q.rightItems[rIdx] : 'Chưa nối'}`;
+          })
+          .join('; ');
+        correctAnswerText = q.leftItems
+          .map((left, idx) => `${left} -> ${q.rightItems[q.correct[idx]]}`)
+          .join('; ');
+      }
+
+      return {
+        index: i,
+        question: q.question,
+        lesson: q.lesson,
+        difficultyLabel: STUDENT_LEVEL_META[q.difficulty].shortLabel,
+        isCorrect,
+        isTimedOut,
+        durationSec: answerTimes[i],
+        userAnswerText,
+        correctAnswerText,
+      };
+    });
+
+    return {
+      grade: selectedGrade,
+      subjectTitle: subjectsInfo[selectedSubject].title,
+      scopeLabel,
+      score,
+      total,
+      totalTimeSec,
+      avgTimeSec,
+      completedAt: new Date(completedAt ?? Date.now()),
+      items,
+    };
+  };
+
+  const handleDownloadText = () => {
+    const summary = buildExportSummary();
+    if (!summary) return;
+    const filename = downloadResultAsText(summary);
+    setExportStatusMessage(`Đã tải xuống tệp văn bản ${filename}`);
+  };
+
+  const handleDownloadPdf = async () => {
+    const summary = buildExportSummary();
+    if (!summary || isExportingPdf) return;
+    setIsExportingPdf(true);
+    setExportStatusMessage(null);
+    try {
+      const filename = await downloadResultAsPdf(summary);
+      setExportStatusMessage(`Đã tải xuống tệp PDF ${filename}`);
+    } catch {
+      setExportStatusMessage('Không thể tạo tệp PDF lúc này, em hãy thử tải tệp .txt nhé.');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   const renderResult = () => {
     const score = calculateScore();
     const total = questions.length;
@@ -1858,6 +2042,7 @@ export default function App() {
     const incorrectCount = total - score;
     const totalTimeSpent = questions.reduce((sum, _, idx) => sum + (answerTimes[idx] ?? 0), 0);
     const avgTimePerQuestion = total > 0 ? totalTimeSpent / total : 0;
+    const completedDate = new Date(completedAt ?? Date.now());
 
     const filteredReviewItems = questions
       .map((q, i) => ({ q, i, isCorrect: checkAnswer(i), isBookmarked: bookmarkedIds.includes(q.id) }))
@@ -1897,7 +2082,9 @@ export default function App() {
               Lớp {selectedGrade} · {selectedSubject && subjectsInfo[selectedSubject].title} ·{' '}
               {quizMode === 'incorrect_review'
                 ? `Ôn tập câu trả lời sai (${semesterLabel})`
-                : selectedLessonTitle || semesterLabel}
+                : selectedLessonTitle
+                ? `${selectedLessonTitle}${selectedLessonLevel !== 'all' ? ` · ${STUDENT_LEVEL_META[selectedLessonLevel].shortLabel}` : ''}`
+                : `${semesterLabel}${selectedDifficulty ? ` · ${STUDENT_LEVEL_META[selectedDifficulty].shortLabel}` : ''}`}
               {total > 0 && ` · Trung bình ${avgTimePerQuestion.toFixed(1)} giây/câu`}
               {bookmarkedQuestions.length > 0 && ` · Đã đánh dấu ${bookmarkedQuestions.length} câu`}
             </p>
@@ -1961,6 +2148,49 @@ export default function App() {
                 <BookOpen className="mr-2" size={18} /> Chọn môn khác
               </motion.button>
             </div>
+
+            <div className="mt-7 pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4 text-left">
+              <div className="text-xs sm:text-sm text-slate-600 font-medium tabular-nums">
+                Hoàn thành lúc{' '}
+                <span className="font-bold text-slate-800">{formatExportDateTime(completedDate)}</span>
+                {' · '}
+                Tổng thời gian{' '}
+                <span className="font-bold text-slate-800">{formatDurationSummary(totalTimeSpent)}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5 shrink-0">
+                <button
+                  id="download-pdf-btn"
+                  type="button"
+                  disabled={isExportingPdf || total === 0}
+                  aria-busy={isExportingPdf}
+                  onClick={() => void handleDownloadPdf()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <FileText size={16} />
+                  <span>{isExportingPdf ? 'Đang tạo PDF...' : 'Tải kết quả (PDF)'}</span>
+                </button>
+
+                <button
+                  id="download-txt-btn"
+                  type="button"
+                  disabled={total === 0}
+                  onClick={handleDownloadText}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <Download size={16} />
+                  <span>Tải file văn bản (.txt)</span>
+                </button>
+              </div>
+            </div>
+            {exportStatusMessage && (
+              <p
+                role="status"
+                className="mt-3 text-xs font-semibold text-emerald-700 text-center sm:text-right"
+              >
+                {exportStatusMessage}
+              </p>
+            )}
           </div>
         </div>
 
@@ -2033,7 +2263,7 @@ export default function App() {
                     <div className="w-full overflow-hidden">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                         <div className="text-xs font-semibold text-slate-500 tabular-nums">
-                          Học kì {q.semester} · {q.lesson}
+                          Học kì {q.semester} · {STUDENT_LEVEL_META[q.difficulty].shortLabel} · {q.lesson}
                           {timedOutQuestions[i]
                             ? ' · Hết giờ'
                             : answerTimes[i] !== undefined
@@ -2256,9 +2486,9 @@ export default function App() {
                   setFocusedKnowledgeLesson(null);
                   setCurrentScreen('difficulty');
                 }}
-                onStartLessonQuiz={(title) => {
+                onStartLessonQuiz={(title, level: LevelFilter = 'all') => {
                   setFocusedKnowledgeLesson(null);
-                  startLessonQuiz(title);
+                  startLessonQuiz(title, level);
                 }}
               />
             )}

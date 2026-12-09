@@ -1,7 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, BookOpen, ChevronDown, ChevronUp, ClipboardCheck, Lightbulb, Play, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import type { Grade, Question, SemesterFilter, Subject, SubjectKnowledge } from '../types/curriculum';
+import {
+  STUDENT_LEVEL_META,
+  type Grade,
+  type LevelFilter,
+  type Question,
+  type SemesterFilter,
+  type Subject,
+  type SubjectKnowledge,
+} from '../types/curriculum';
 import { getLessonKey, getQuestionsForLesson } from '../utils/lessonMatch';
 
 interface KnowledgeViewProps {
@@ -15,7 +23,7 @@ interface KnowledgeViewProps {
   onChangeSemester: (semester: SemesterFilter) => void;
   onBack: () => void;
   onStartPractice: () => void;
-  onStartLessonQuiz?: (lessonTitle: string) => void;
+  onStartLessonQuiz?: (lessonTitle: string, level?: LevelFilter) => void;
 }
 
 export const KnowledgeView: React.FC<KnowledgeViewProps> = ({
@@ -32,6 +40,7 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({
   onStartLessonQuiz,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [showQuickTips, setShowQuickTips] = useState(!focusedLessonTitle);
   const lessonRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const isLessonMatch = (lessonTitle: string, target: string | null): boolean => {
@@ -242,6 +251,36 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 3 Student Level Filter */}
+        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-bold text-slate-600">
+            Mức độ câu hỏi luyện tập theo bài:
+          </span>
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            {(
+              [
+                { value: 'all', label: 'Tất cả' },
+                { value: 'easy', label: STUDENT_LEVEL_META.easy.shortLabel },
+                { value: 'medium', label: STUDENT_LEVEL_META.medium.shortLabel },
+                { value: 'hard', label: STUDENT_LEVEL_META.hard.shortLabel },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.value}
+                type="button"
+                onClick={() => setLevelFilter(tab.value)}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  levelFilter === tab.value
+                    ? 'bg-white text-indigo-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Quick Exam Reference Card */}
@@ -336,7 +375,14 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({
                     >
                       <div className="p-6 space-y-6">
                         {topic.lessons.map((lesson, idx) => {
-                          const lessonQuestionCount = getQuestionsForLesson(questions, lesson.title).length;
+                          const lessonQuestions = getQuestionsForLesson(questions, lesson.title);
+                          const easyCount = lessonQuestions.filter((q) => q.difficulty === 'easy').length;
+                          const mediumCount = lessonQuestions.filter((q) => q.difficulty === 'medium').length;
+                          const hardCount = lessonQuestions.filter((q) => q.difficulty === 'hard').length;
+                          const filteredLessonCount =
+                            levelFilter === 'all'
+                              ? lessonQuestions.length
+                              : lessonQuestions.filter((q) => q.difficulty === levelFilter).length;
                           const isFocused = isLessonMatch(lesson.title, focusedLessonTitle);
                           return (
                             <div
@@ -349,17 +395,28 @@ export const KnowledgeView: React.FC<KnowledgeViewProps> = ({
                               } space-y-3 transition-colors`}
                             >
                               <div className="flex flex-wrap items-center justify-between gap-3">
-                                <h4 className="text-base md:text-lg font-bold text-indigo-900">
-                                  {lesson.title}
-                                </h4>
-                                {onStartLessonQuiz && lessonQuestionCount > 0 && (
+                                <div className="space-y-0.5 min-w-0">
+                                  <h4 className="text-base md:text-lg font-bold text-indigo-900">
+                                    {lesson.title}
+                                  </h4>
+                                  {lessonQuestions.length > 0 && (
+                                    <div className="text-xs font-medium text-slate-500 tabular-nums">
+                                      Nhận biết: {easyCount} · Thông hiểu: {mediumCount} · Vận dụng: {hardCount}
+                                    </div>
+                                  )}
+                                </div>
+                                {onStartLessonQuiz && filteredLessonCount > 0 && (
                                   <button
                                     type="button"
-                                    onClick={() => onStartLessonQuiz(lesson.title)}
+                                    onClick={() => onStartLessonQuiz(lesson.title, levelFilter)}
                                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 hover:border-indigo-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
                                   >
                                     <Play size={14} fill="currentColor" />
-                                    <span>Luyện tập ({lessonQuestionCount} câu)</span>
+                                    <span>
+                                      {levelFilter === 'all'
+                                        ? `Luyện tập (${filteredLessonCount} câu)`
+                                        : `Luyện ${STUDENT_LEVEL_META[levelFilter].shortLabel} (${filteredLessonCount})`}
+                                    </span>
                                   </button>
                                 )}
                               </div>
